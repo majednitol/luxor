@@ -1,0 +1,1858 @@
+{
+  "address": "LuxnEkqEwYi9VGxGd5oyc7ddHHYCEhnq42ZrGeYfzgg",
+  "metadata": {
+    "name": "luxor_swap",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Anchor program for LXR buying and SOL staking"
+  },
+  "instructions": [
+    {
+      "name": "blacklist",
+      "discriminator": [26, 247, 117, 39, 228, 75, 162, 78],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "Admin (authorized) signer.",
+            "Must be either the current protocol admin stored in `global_config.admin`",
+            "or the hardcoded program admin."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global protocol configuration (holds admin, vaults, stake info ref, etc)."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "docs": ["The user account being blacklisted.", "Identity key for deriving `user_stake_info`."]
+        },
+        {
+          "name": "user_stake_info",
+          "docs": [
+            "Per-user stake info for the blacklisted `user`.",
+            "Tracks their staked SOL, rewards, forfeitures, etc."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [117, 115, 101, 114, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin_stake_info",
+          "docs": [
+            "Admin stake info account, where blacklisted stake is reassigned.",
+            "Derived from a fixed seed (`ADMIN_STAKE_INFO_SEED`)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [97, 100, 109, 105, 110, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Global stake info account.", "Used to compute reward-per-token deltas for both user and admin."]
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program (required by Anchor).", "Not directly used in this instruction."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "buyback",
+      "discriminator": [106, 117, 64, 30, 56, 69, 7, 45],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": ["Admin signer (must be current protocol admin or hardcoded program admin)."],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global protocol configuration."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Global staking state and reward indices."],
+          "writable": true
+        },
+        {
+          "name": "stake_pda",
+          "docs": ["PDA stake account holding staked SOL and accruing rewards.", ""],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [115, 116, 97, 107, 101]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_split_pda",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [115, 116, 97, 107, 101, 95, 115, 112, 108, 105, 116]
+              },
+              {
+                "kind": "account",
+                "path": "stake_info.buyback_count",
+                "account": "StakeInfo"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_reward_vault",
+          "docs": ["Vault for accumulated LXR rewards (destination for bought LXR)."],
+          "writable": true
+        },
+        {
+          "name": "sol_treasury_vault",
+          "docs": ["Treasury vault to receive protocol fee (in SOL/WSOL terms)."],
+          "writable": true
+        },
+        {
+          "name": "token_0_account",
+          "docs": [
+            "Admin's temporary token account to receive **input token** (token_0, typically WSOL).",
+            "Created if missing; later used as the input account for the Raydium swap."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "vault_0_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_1_account",
+          "docs": ["Admin's temporary token account to receive **output token** (token_1, expected to be LXR)."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "vault_1_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_0_vault",
+          "docs": ["Raydium pool input token vault (token_0 vault, mutable due to swap)."],
+          "writable": true
+        },
+        {
+          "name": "token_1_vault",
+          "docs": ["Raydium pool output token vault (token_1 vault, mutable due to swap)."],
+          "writable": true
+        },
+        {
+          "name": "vault_0_mint",
+          "docs": ["Mint for token_0 vault (must match)."]
+        },
+        {
+          "name": "vault_1_mint",
+          "docs": ["Mint for token_1 vault (must match)."]
+        },
+        {
+          "name": "pool_state",
+          "docs": ["Raydium pool state (pricing & parameters source).", ""],
+          "writable": true,
+          "address": "J7qwfj5wmLNFTN7XYyv1BfQa6xkqo94pohBPPrVEavz7"
+        },
+        {
+          "name": "raydium_authority",
+          "docs": ["Raydium vault / LP mint authority PDA for the pool (fixed).", ""],
+          "address": "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL"
+        },
+        {
+          "name": "amm_config",
+          "docs": ["Raydium AMM config account (fee/parameters).", ""]
+        },
+        {
+          "name": "observation_state",
+          "docs": ["Raydium observation state (TWAP / oracle buffers, etc.).", ""],
+          "writable": true
+        },
+        {
+          "name": "raydium_cpmm_program",
+          "writable": true,
+          "address": "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C"
+        },
+        {
+          "name": "stake_program",
+          "address": "Stake11111111111111111111111111111111111111"
+        },
+        {
+          "name": "clock",
+          "address": "SysvarC1ock11111111111111111111111111111111"
+        },
+        {
+          "name": "stake_history",
+          "address": "SysvarStakeHistory1111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "docs": ["SPL Token program (used both for WSOL sync and token transfers)."],
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associated_token_program",
+          "docs": ["Associated Token Program (for creating ATAs as needed)."],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program (for SOL transfers from stake PDA)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "emergency_withdraw",
+      "discriminator": [239, 45, 203, 64, 150, 73, 218, 92],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": ["Admin (must match `global_config.admin` or program admin)."],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global protocol configuration."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "docs": ["Program authority PDA (stake/treasury authority).", ""],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_vault_any",
+          "docs": [
+            "LXR vault to drain (either treasury or reward vault).",
+            "",
+            "When `param == 0`, this account is the **source** of LXR withdrawn to the admin.",
+            "Guarded to ensure it matches **either** `global_config.lxr_treasury_vault` **or**",
+            "`global_config.lxr_reward_vault`."
+          ],
+          "writable": true
+        },
+        {
+          "name": "luxor_reward_vault",
+          "writable": true
+        },
+        {
+          "name": "sol_treasury_vault",
+          "docs": ["SOL treasury vault (WSOL). Used when `param == 1`."],
+          "writable": true
+        },
+        {
+          "name": "admin_stake_info",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [97, 100, 109, 105, 110, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info"
+        },
+        {
+          "name": "luxor_mint",
+          "docs": ["Canonical LXR mint."],
+          "address": "EBHC7XpycnQhCd3zq8iWmSuhvpGVyM6krjb6pvwgZ4zE"
+        },
+        {
+          "name": "native_mint",
+          "docs": ["SPL Native mint (WSOL). Used to create admin WSOL ATA if needed."],
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "owner_lxr_token",
+          "docs": ["Admin’s LXR ATA (receiver for param `0`). Created on demand."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "luxor_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "owner_wsol_token",
+          "docs": ["Admin’s WSOL ATA (receiver for param `1`). Created on demand."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "native_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "stake_pda",
+          "docs": ["Protocol Stake Account (PDA). Target for `deactivate_stake`/`withdraw`.", ""],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "docs": ["Token program interface (Token-2022)."]
+        },
+        {
+          "name": "clock",
+          "address": "SysvarC1ock11111111111111111111111111111111"
+        },
+        {
+          "name": "stake_program",
+          "address": "Stake11111111111111111111111111111111111111"
+        },
+        {
+          "name": "stake_history",
+          "address": "SysvarStakeHistory1111111111111111111111111"
+        },
+        {
+          "name": "associated_token_program",
+          "docs": ["Associated Token Program (for ATA creations above)."],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program (payer/rent)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "param",
+          "type": "u8"
+        },
+        {
+          "name": "value",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialise_configs",
+      "discriminator": [15, 153, 77, 244, 188, 109, 7, 66],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "Admin signer (must match the program-level admin id).",
+            "Responsible for funding initialization and ensuring proper authority."
+          ],
+          "writable": true,
+          "signer": true,
+          "address": "B8VmoTgg2arRfw7qQVTYK9GohYeyMEjaCSW6jVPVBUgV"
+        },
+        {
+          "name": "authority",
+          "docs": ["Program authority PDA, used as staker/withdrawer for Stake accounts.", ""],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global configuration account holding protocol parameters."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Stores metadata and tracking information for stake account."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_mint",
+          "docs": ["LUXOR mint address (fixed, canonical program mint)."],
+          "address": "EBHC7XpycnQhCd3zq8iWmSuhvpGVyM6krjb6pvwgZ4zE"
+        },
+        {
+          "name": "native_mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "admin_stake_info",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [97, 100, 109, 105, 110, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_vault",
+          "docs": ["Program-owned token vault for protocol treasury (LUXOR tokens)."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [108, 117, 120, 111, 114, 95, 118, 97, 117, 108, 116]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_reward_vault",
+          "docs": ["Vault for distributing rewards (also holds LUXOR)."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [108, 117, 120, 111, 114, 95, 114, 101, 119, 97, 114, 100, 95, 118, 97, 117, 108, 116]
+              }
+            ]
+          }
+        },
+        {
+          "name": "sol_treasury_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [115, 111, 108, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 118, 97, 117, 108, 116]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_pda",
+          "docs": ["Stake account PDA (to be created & initialized).", ""],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [115, 116, 97, 107, 101]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "docs": ["Token program interface (required for vault creation)."]
+        },
+        {
+          "name": "rent",
+          "docs": ["Rent sysvar, required by Stake::Initialize."],
+          "address": "SysvarRent111111111111111111111111111111111"
+        },
+        {
+          "name": "stake_program",
+          "docs": ["Stake program (id check enforced).", ""],
+          "address": "Stake11111111111111111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "docs": ["Solana System Program."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "admin",
+          "type": "pubkey"
+        },
+        {
+          "name": "vote_account",
+          "type": "pubkey"
+        },
+        {
+          "name": "bonus_rate",
+          "type": "u64"
+        },
+        {
+          "name": "max_stake_count_to_get_bonus",
+          "type": "u64"
+        },
+        {
+          "name": "min_swap_amount",
+          "type": "u64"
+        },
+        {
+          "name": "max_swap_amount",
+          "type": "u64"
+        },
+        {
+          "name": "fee_treasury_rate",
+          "type": "u64"
+        },
+        {
+          "name": "purchase_enabled",
+          "type": "bool"
+        },
+        {
+          "name": "redeem_enabled",
+          "type": "bool"
+        },
+        {
+          "name": "initial_lxr_allocation_vault",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "manual_purchase",
+      "discriminator": [27, 251, 32, 161, 114, 221, 255, 168],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "Admin (authorized) signer. Must be either the current protocol admin",
+            "stored in `global_config.admin` or the hardcoded program admin."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global configuration for the protocol."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "docs": [
+            "The user account for whom this manual purchase is being recorded.",
+            "Used as the identity in `user_stake_info` and the event."
+          ]
+        },
+        {
+          "name": "user_stake_info",
+          "docs": ["Per-user stake info for the target `user`. Lazily initialized if missing."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [117, 115, 101, 114, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Global stake metrics and reward indices."],
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "docs": ["Program authority PDA that acts as stake authority (staker/withdrawer).", ""],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_pda",
+          "docs": ["Stake account (PDA) which holds the SOL and is delegated to the validator.", ""],
+          "writable": true
+        },
+        {
+          "name": "vote_account",
+          "docs": ["Validator’s vote account to which stake is delegated.", ""]
+        },
+        {
+          "name": "stake_program",
+          "docs": ["Stake program for CPI.", ""],
+          "address": "Stake11111111111111111111111111111111111111"
+        },
+        {
+          "name": "clock",
+          "docs": ["Clock sysvar required by `delegate_stake`.", ""],
+          "address": "SysvarC1ock11111111111111111111111111111111"
+        },
+        {
+          "name": "stake_history",
+          "docs": ["Stake history sysvar required by `delegate_stake`.", ""],
+          "address": "SysvarStakeHistory1111111111111111111111111"
+        },
+        {
+          "name": "stake_config",
+          "docs": ["Stake config account (fixed program address) required by `delegate_stake`.", ""],
+          "address": "StakeConfig11111111111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program used for SOL transfer (owner → stake_pda)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "lxr_purchased",
+          "type": "u64"
+        },
+        {
+          "name": "sol_spent",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "purchase",
+      "discriminator": [21, 93, 113, 154, 193, 160, 242, 168],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": ["User paying SOL and receiving LXR."],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global configuration; purchase must be enabled."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_vault",
+          "docs": ["Program treasury vault that holds LUXOR to be sold to users."],
+          "writable": true
+        },
+        {
+          "name": "user_stake_info",
+          "docs": ["Per-user staking metadata (created lazily)."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [117, 115, 101, 114, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Global stake meta (totals and reward indices)."],
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "docs": ["Program authority PDA used for stake delegation.", ""],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "luxor_mint",
+          "docs": ["Canonical LUXOR mint."],
+          "address": "EBHC7XpycnQhCd3zq8iWmSuhvpGVyM6krjb6pvwgZ4zE"
+        },
+        {
+          "name": "owner_lxr_token",
+          "docs": ["Payer's LXR ATA; created if missing so they can receive purchased LXR."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "luxor_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "stake_pda",
+          "docs": ["Stake account (PDA) that receives SOL and is delegated to `vote_account`.", ""],
+          "writable": true
+        },
+        {
+          "name": "vote_account",
+          "docs": ["Target validator vote account to which stake is delegated.", ""]
+        },
+        {
+          "name": "stake_program",
+          "docs": ["Stake program (CPI target).", ""],
+          "address": "Stake11111111111111111111111111111111111111"
+        },
+        {
+          "name": "clock",
+          "docs": ["Clock sysvar required by `delegate_stake`.", ""],
+          "address": "SysvarC1ock11111111111111111111111111111111"
+        },
+        {
+          "name": "stake_history",
+          "docs": ["Stake history sysvar required by `delegate_stake`.", ""],
+          "address": "SysvarStakeHistory1111111111111111111111111"
+        },
+        {
+          "name": "stake_config",
+          "docs": ["Stake config account required by `delegate_stake` (fixed program address).", ""],
+          "address": "StakeConfig11111111111111111111111111111111"
+        },
+        {
+          "name": "pool_state",
+          "docs": ["Raydium pool state used to compute swap price for LXR in SOL terms.", ""],
+          "address": "J7qwfj5wmLNFTN7XYyv1BfQa6xkqo94pohBPPrVEavz7"
+        },
+        {
+          "name": "token_0_vault",
+          "docs": ["Pool vault for token_0 (pricing input)."]
+        },
+        {
+          "name": "token_1_vault",
+          "docs": ["Pool vault for token_1 (pricing output)."]
+        },
+        {
+          "name": "token_program",
+          "docs": ["SPL Token-2022 interface program."]
+        },
+        {
+          "name": "associated_token_program",
+          "docs": ["Associated Token Program (for ATA creation)."],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program (for SOL transfers)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "lxr_to_purchase",
+          "type": "u64"
+        },
+        {
+          "name": "max_sol_amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "redeem",
+      "discriminator": [184, 12, 86, 149, 70, 196, 97, 225],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": ["User claiming rewards (payer for ATA creation if needed)."],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global protocol configuration."],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_stake_info",
+          "docs": ["Per-user staking record (derived by USER_STAKE_INFO_SEED + owner)."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [117, 115, 101, 114, 95, 115, 116, 97, 107, 101, 95, 105, 110, 102, 111]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "docs": ["Program authority PDA (acts as token authority for vault transfers).", ""],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115, 116, 97, 107, 101, 95, 97, 110, 100, 95, 116, 114, 101, 97, 115, 117, 114, 121, 95, 97, 117, 116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_info",
+          "docs": ["Global staking aggregates and reward indices."],
+          "writable": true
+        },
+        {
+          "name": "luxor_vault",
+          "docs": ["Protocol LXR treasury vault (receives forfeited rewards)."],
+          "writable": true
+        },
+        {
+          "name": "luxor_reward_vault",
+          "docs": ["LXR rewards vault (pays out user redemptions)."],
+          "writable": true
+        },
+        {
+          "name": "luxor_mint",
+          "docs": ["Canonical LXR mint."],
+          "address": "EBHC7XpycnQhCd3zq8iWmSuhvpGVyM6krjb6pvwgZ4zE"
+        },
+        {
+          "name": "owner_lxr_token",
+          "docs": ["User's LXR ATA; created on demand to receive rewards."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "luxor_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140, 151, 37, 143, 78, 36, 137, 241, 187, 61, 16, 41, 20, 142, 13, 131, 11, 90, 19, 153, 218, 255, 16,
+                132, 4, 142, 123, 216, 219, 233, 248, 89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "docs": ["SPL Token-2022 interface program."]
+        },
+        {
+          "name": "associated_token_program",
+          "docs": ["Associated Token Program (for ATA init)."],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "docs": ["System Program (for rent/ATA)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "update_config",
+      "discriminator": [29, 158, 252, 191, 10, 83, 219, 99],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": ["Authorized signer: must be the stored admin or the hardcoded program admin."],
+          "signer": true
+        },
+        {
+          "name": "global_config",
+          "docs": ["Global configuration account to be updated."],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [103, 108, 111, 98, 97, 108, 95, 99, 111, 110, 102, 105, 103]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "docs": ["System program (not directly used in updates but required for Anchor context)."],
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "param",
+          "type": "u8"
+        },
+        {
+          "name": "value",
+          "type": "u64"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "GlobalConfig",
+      "discriminator": [149, 8, 156, 202, 160, 252, 176, 217]
+    },
+    {
+      "name": "StakeInfo",
+      "discriminator": [66, 62, 68, 70, 108, 179, 183, 235]
+    },
+    {
+      "name": "UserStakeInfo",
+      "discriminator": [219, 233, 236, 123, 28, 113, 89, 56]
+    }
+  ],
+  "events": [
+    {
+      "name": "BuybackExecuted",
+      "discriminator": [150, 109, 157, 10, 124, 24, 38, 189]
+    },
+    {
+      "name": "ConfigUpdated",
+      "discriminator": [40, 241, 230, 122, 11, 19, 198, 194]
+    },
+    {
+      "name": "GlobalConfigInitialized",
+      "discriminator": [5, 221, 172, 158, 77, 87, 157, 113]
+    },
+    {
+      "name": "LxrPurchased",
+      "discriminator": [194, 196, 146, 237, 114, 61, 141, 60]
+    },
+    {
+      "name": "ManualLxrPurchased",
+      "discriminator": [73, 170, 78, 250, 113, 18, 45, 192]
+    },
+    {
+      "name": "RewardsCollected",
+      "discriminator": [82, 28, 167, 144, 76, 198, 84, 191]
+    },
+    {
+      "name": "UserBlacklisted",
+      "discriminator": [206, 113, 42, 126, 51, 137, 138, 187]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "NotApproved",
+      "msg": "Not approved"
+    },
+    {
+      "code": 6001,
+      "name": "InvalidOwner",
+      "msg": "Input account owner is not the program address"
+    },
+    {
+      "code": 6002,
+      "name": "EmptySupply",
+      "msg": "Input token account is empty"
+    },
+    {
+      "code": 6003,
+      "name": "InvalidInput",
+      "msg": "Invalid input token for swap"
+    },
+    {
+      "code": 6004,
+      "name": "IncorrectLpMint",
+      "msg": "Address of the provided LP token mint is incorrect"
+    },
+    {
+      "code": 6005,
+      "name": "ExceededSlippage",
+      "msg": "Exceeds desired slippage limit"
+    },
+    {
+      "code": 6006,
+      "name": "ZeroTradingTokens",
+      "msg": "Given pool token amount results in zero trading tokens"
+    },
+    {
+      "code": 6007,
+      "name": "NotSupportMint",
+      "msg": "Token-2022 mint extension is not supported"
+    },
+    {
+      "code": 6008,
+      "name": "InvalidVault",
+      "msg": "Invalid vault account"
+    },
+    {
+      "code": 6009,
+      "name": "InitLpAmountTooLess",
+      "msg": "Initial LP amount is too small (minimum 100 LP tokens required)"
+    },
+    {
+      "code": 6010,
+      "name": "InvalidTimestamp",
+      "msg": "Invalid timestamp conversion"
+    },
+    {
+      "code": 6011,
+      "name": "ClockUnavailable",
+      "msg": "Clock sysvar is unavailable"
+    },
+    {
+      "code": 6012,
+      "name": "Overflow",
+      "msg": "Arithmetic overflow occurred"
+    },
+    {
+      "code": 6013,
+      "name": "LockIsPermanent",
+      "msg": "This LP is locked permanently and cannot be unlocked"
+    },
+    {
+      "code": 6014,
+      "name": "LockAlreadyUnlocked",
+      "msg": "This LP lock has already been unlocked"
+    },
+    {
+      "code": 6015,
+      "name": "UnlockTimeNotReached",
+      "msg": "Unlock time has not yet been reached"
+    },
+    {
+      "code": 6016,
+      "name": "ZeroLpTokensToBurn",
+      "msg": "Calculated LP tokens to burn is zero"
+    },
+    {
+      "code": 6017,
+      "name": "LockDurationTooLong",
+      "msg": "The provided lock duration exceeds the maximum allowed limit"
+    },
+    {
+      "code": 6018,
+      "name": "UnderflowError",
+      "msg": "Underflow occurred"
+    },
+    {
+      "code": 6019,
+      "name": "ZeroLiquidity",
+      "msg": "Zero liquidity in the pool"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidLuxorMint",
+      "msg": "Invalid Luxor mint account"
+    },
+    {
+      "code": 6021,
+      "name": "InvalidStakeProgram",
+      "msg": "Invalid Stake program account"
+    },
+    {
+      "code": 6022,
+      "name": "InvalidStakePdaOwner",
+      "msg": "Stake PDA account already exists"
+    },
+    {
+      "code": 6023,
+      "name": "InsufficientRent",
+      "msg": "Stake PDA account has insufficient rent"
+    },
+    {
+      "code": 6024,
+      "name": "MathOverflow",
+      "msg": "Math operation overflowed or underflowed"
+    },
+    {
+      "code": 6025,
+      "name": "InsufficientVault",
+      "msg": "Insufficient vault balance for the operation"
+    },
+    {
+      "code": 6026,
+      "name": "InvalidFeeModel",
+      "msg": "Invalid fee model specified"
+    },
+    {
+      "code": 6027,
+      "name": "NoRewardsToClaim",
+      "msg": "No rewards available to claim"
+    },
+    {
+      "code": 6028,
+      "name": "MissingRemainingAccount",
+      "msg": "Missing remaining account"
+    },
+    {
+      "code": 6029,
+      "name": "InvalidParam",
+      "msg": "Invalid parameter provided"
+    },
+    {
+      "code": 6030,
+      "name": "PurchaseDisabled",
+      "msg": "Purchase functionality is currently disabled"
+    },
+    {
+      "code": 6031,
+      "name": "BuybackAlreadyRequested",
+      "msg": "Buyback has already been requested"
+    },
+    {
+      "code": 6032,
+      "name": "NoBuybackRequested",
+      "msg": "No buyback has been requested"
+    }
+  ],
+  "types": [
+    {
+      "name": "BuybackExecuted",
+      "docs": [
+        "Emitted after executing a buyback using accrued SOL stake rewards.",
+        "",
+        "Shows SOL consumed, LXR acquired, and protocol fee routed to treasury."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "sol_amount",
+            "docs": ["Total SOL rewards used for this buyback (before fee), in lamports."],
+            "type": "u64"
+          },
+          {
+            "name": "lxr_bought",
+            "docs": ["LXR acquired from the market (base units)."],
+            "type": "u64"
+          },
+          {
+            "name": "fee_to_treasury",
+            "docs": ["Fee portion of SOL sent to treasury (in lamports)."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ConfigUpdated",
+      "docs": [
+        "Emitted whenever configuration parameters are modified via `update_config`.",
+        "",
+        "Useful for tracking governance/admin actions that change economic parameters."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "docs": ["Current admin (may be the same or newly set)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "min_swap_amount",
+            "docs": ["New minimum swap/purchase amount."],
+            "type": "u64"
+          },
+          {
+            "name": "max_swap_amount",
+            "docs": ["New maximum swap/purchase amount."],
+            "type": "u64"
+          },
+          {
+            "name": "fee_treasury_rate",
+            "docs": ["Updated treasury fee rate."],
+            "type": "u64"
+          },
+          {
+            "name": "purchase_enabled",
+            "docs": ["Whether purchasing is enabled after the update."],
+            "type": "bool"
+          },
+          {
+            "name": "redeem_enabled",
+            "docs": ["Whether redemption is enabled after the update."],
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GlobalConfig",
+      "docs": [
+        "Stores all protocol-wide configuration parameters and fixed vault addresses.",
+        "",
+        "This account is created once at initialization (`InitialiseConfigs`) and is",
+        "referenced by nearly all instructions. It holds both **static addresses**",
+        "(vaults, stake PDA, vote account) and **tunable parameters** (fees, limits)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "docs": ["PDA bump for this account (for seed derivation)."],
+            "type": "u8"
+          },
+          {
+            "name": "admin",
+            "docs": ["Current admin of the protocol (authorized to update config)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "lxr_treasury_vault",
+            "docs": ["Program-owned token vault holding LXR treasury (fees, forfeitures)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "lxr_reward_vault",
+            "docs": ["Program-owned token vault holding LXR rewards (pays user redemptions)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_treasury_vault",
+            "docs": ["Program-owned WSOL vault serving as the SOL treasury (receives fees)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "stake_account",
+            "docs": ["PDA stake account (owned by Stake program, delegated to `vote_account`)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "vote_account",
+            "docs": ["Validator vote account to which protocol stake is delegated."],
+            "type": "pubkey"
+          },
+          {
+            "name": "stake_info",
+            "docs": ["Account holding aggregate stake statistics and reward indices."],
+            "type": "pubkey"
+          },
+          {
+            "name": "bonus_rate",
+            "docs": [
+              "Bonus rate applied to purchases while total stake count ≤ threshold.",
+              "Expressed as numerator with denominator `FEE_RATE_DENOMINATOR_VALUE`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_stake_count_to_get_bonus",
+            "docs": ["Maximum stake count threshold at which bonus rate still applies."],
+            "type": "u64"
+          },
+          {
+            "name": "min_swap_amount",
+            "docs": ["Minimum LXR amount permitted in a swap or purchase."],
+            "type": "u64"
+          },
+          {
+            "name": "max_swap_amount",
+            "docs": ["Maximum LXR amount permitted in a swap or purchase."],
+            "type": "u64"
+          },
+          {
+            "name": "fee_treasury_rate",
+            "docs": ["Fee rate applied to treasury (for buybacks and related flows)."],
+            "type": "u64"
+          },
+          {
+            "name": "purchase_enabled",
+            "docs": ["Global switch: if `false`, purchasing is disabled."],
+            "type": "bool"
+          },
+          {
+            "name": "redeem_enabled",
+            "docs": ["Global switch: if `false`, redemption is disabled."],
+            "type": "bool"
+          },
+          {
+            "name": "initial_lxr_allocation_vault",
+            "docs": ["Initial LXR allocation used as a reference value for scaling purchase pricing."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GlobalConfigInitialized",
+      "docs": [
+        "Emitted once when the global configuration is initialized.",
+        "",
+        "Captures all critical addresses and tunable parameters at genesis so",
+        "indexers/frontends can cache protocol settings without re-reading accounts."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "docs": ["Protocol admin pubkey (may later be updated)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "luxor_mint",
+            "docs": ["Canonical LUXOR mint."],
+            "type": "pubkey"
+          },
+          {
+            "name": "lxr_treasury_vault",
+            "docs": ["Treasury LXR vault (protocol-owned)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "lxr_reward_vault",
+            "docs": ["Rewards LXR vault (pays user redemptions)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "stake_account",
+            "docs": ["Stake account PDA (owned by Stake program)."],
+            "type": "pubkey"
+          },
+          {
+            "name": "vote_account",
+            "docs": ["Chosen validator vote account for delegation."],
+            "type": "pubkey"
+          },
+          {
+            "name": "stake_info",
+            "docs": ["Aggregate staking state account."],
+            "type": "pubkey"
+          },
+          {
+            "name": "bonus_rate",
+            "docs": ["Early-bird bonus rate applied to purchases (denominated against a common fee denominator)."],
+            "type": "u64"
+          },
+          {
+            "name": "max_stake_count_to_get_bonus",
+            "docs": ["Maximum stake count threshold where bonus still applies."],
+            "type": "u64"
+          },
+          {
+            "name": "min_swap_amount",
+            "docs": ["Minimum LXR allowed per swap/purchase."],
+            "type": "u64"
+          },
+          {
+            "name": "max_swap_amount",
+            "docs": ["Maximum LXR allowed per swap/purchase."],
+            "type": "u64"
+          },
+          {
+            "name": "fee_treasury_rate",
+            "docs": ["Treasury fee rate applied to certain flows (e.g., buybacks)."],
+            "type": "u64"
+          },
+          {
+            "name": "purchase_enabled",
+            "docs": ["Global switch to enable purchasing."],
+            "type": "bool"
+          },
+          {
+            "name": "redeem_enabled",
+            "docs": ["Global switch to enable redemption."],
+            "type": "bool"
+          },
+          {
+            "name": "initial_lxr_allocation_vault",
+            "docs": ["Initial LXR allocation reference used in pricing/scaling logic."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LxrPurchased",
+      "docs": [
+        "Emitted when a user buys LXR through the regular purchase path.",
+        "",
+        "Encodes the exact SOL paid and LXR received for auditing/analytics."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "purchaser",
+            "docs": ["The user who performed the purchase."],
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_amount",
+            "docs": ["SOL paid (in lamports)."],
+            "type": "u64"
+          },
+          {
+            "name": "lxr_amount",
+            "docs": ["LXR received (base units)."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ManualLxrPurchased",
+      "docs": [
+        "Emitted when an admin records a manual purchase on behalf of a user.",
+        "",
+        "Used for backfills/adjustments where pricing was handled externally."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "purchaser",
+            "docs": ["Beneficiary user for whom the manual purchase is recorded."],
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_amount",
+            "docs": ["SOL counted as spent (in lamports)."],
+            "type": "u64"
+          },
+          {
+            "name": "lxr_amount",
+            "docs": ["LXR credited (base units)."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RewardsCollected",
+      "docs": [
+        "Emitted when a user redeems their LXR rewards.",
+        "",
+        "Includes both the amount collected and any forfeiture applied due to",
+        "holdings falling below recorded base holdings."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collector",
+            "docs": ["The user who claimed rewards."],
+            "type": "pubkey"
+          },
+          {
+            "name": "lxr_collected",
+            "docs": ["LXR paid out to the user (base units)."],
+            "type": "u64"
+          },
+          {
+            "name": "lxr_forfeited",
+            "docs": ["LXR forfeited to treasury due to shortfall vs base holdings (base units)."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StakeInfo",
+      "docs": [
+        "Stores aggregated statistics and reward indices for the entire protocol.",
+        "",
+        "This account tracks:",
+        "- Global staking totals (amount of SOL, number of stakes).",
+        "- Accrued rewards in both SOL and LXR.",
+        "- Reward-per-token indices (for distributing rewards proportionally).",
+        "- Timestamps of last updates and buybacks.",
+        "- Totals of claimed and forfeited LXR.",
+        "",
+        "Each user has their own `UserStakeInfo` for individual accounting, but all",
+        "global reward math derives from this account."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "docs": ["PDA bump for this account."],
+            "type": "u8"
+          },
+          {
+            "name": "total_staked_sol",
+            "docs": ["Total SOL (in lamports) staked across all users."],
+            "type": "u64"
+          },
+          {
+            "name": "total_stake_count",
+            "docs": ["Total number of distinct stakes made (used for early-bird bonus logic)."],
+            "type": "u64"
+          },
+          {
+            "name": "total_sol_rewards_accrued",
+            "docs": ["Cumulative SOL rewards accrued by the stake PDA since inception."],
+            "type": "u64"
+          },
+          {
+            "name": "last_tracked_sol_balance",
+            "docs": ["Last observed SOL balance of the stake PDA, used to detect newly accrued rewards."],
+            "type": "u64"
+          },
+          {
+            "name": "reward_per_token_sol_stored",
+            "docs": [
+              "Global reward index for SOL-denominated rewards, scaled by PRECISION.",
+              "Used to calculate each user's share of accrued SOL rewards."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "total_luxor_rewards_accrued",
+            "docs": ["Cumulative amount of LXR bought back from rewards and accrued globally."],
+            "type": "u64"
+          },
+          {
+            "name": "total_sol_used_for_buyback",
+            "docs": ["Cumulative amount of SOL used for buybacks (subset of total accrued SOL)."],
+            "type": "u64"
+          },
+          {
+            "name": "last_update_timestamp",
+            "docs": ["Last UNIX timestamp (seconds) when any update was made to this account."],
+            "type": "u64"
+          },
+          {
+            "name": "last_buyback_timestamp",
+            "docs": ["Last UNIX timestamp (seconds) when a buyback was executed."],
+            "type": "u64"
+          },
+          {
+            "name": "reward_per_token_lxr_stored",
+            "docs": [
+              "Global reward index for LXR-denominated rewards, scaled by PRECISION.",
+              "Used to calculate each user’s pending LXR entitlement."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "total_lxr_claimed",
+            "docs": ["Total LXR claimed by all users (sum of successful redemptions)."],
+            "type": "u64"
+          },
+          {
+            "name": "total_lxr_forfeited",
+            "docs": ["Total LXR forfeited by users (sent to treasury due to under-holdings)."],
+            "type": "u64"
+          },
+          {
+            "name": "buyback_count",
+            "type": "u64"
+          },
+          {
+            "name": "buyback_requested",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "UserBlacklisted",
+      "docs": ["Emitted when a user is blacklisted, forfeiting their pending rewards."],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "user",
+            "docs": ["The user who was blacklisted."],
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_blacklisted",
+            "docs": ["LXR forfeited to treasury due to blacklisting (base units)."],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "UserStakeInfo",
+      "docs": [
+        "Stores staking and reward-related data for a single user.",
+        "",
+        "Each staker has one `UserStakeInfo` account, derived from:",
+        "`USER_STAKE_INFO_SEED + user_pubkey`.",
+        "",
+        "This account tracks:",
+        "- The user’s SOL staked.",
+        "- LXR rewards they’ve claimed or forfeited.",
+        "- Their base LXR holdings at purchase time (used for pro-rata reward checks).",
+        "- A reward index checkpoint for calculating pending LXR rewards.",
+        "- Any explicitly stored pending rewards not yet claimed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "docs": ["PDA bump for this account."],
+            "type": "u8"
+          },
+          {
+            "name": "owner",
+            "docs": ["Owner (user) to whom this record belongs."],
+            "type": "pubkey"
+          },
+          {
+            "name": "total_staked_sol",
+            "docs": ["Total SOL (in lamports) the user has staked."],
+            "type": "u64"
+          },
+          {
+            "name": "total_lxr_claimed",
+            "docs": ["Total LXR the user has successfully claimed."],
+            "type": "u64"
+          },
+          {
+            "name": "total_lxr_forfeited",
+            "docs": ["Total LXR the user has forfeited (sent to treasury due to under-holdings)."],
+            "type": "u64"
+          },
+          {
+            "name": "base_lxr_holdings",
+            "docs": [
+              "The baseline LXR holdings recorded at purchase time.",
+              "Used to enforce proportional claiming and forfeiture rules."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "lxr_reward_per_token_completed",
+            "docs": [
+              "Reward index checkpoint (global `reward_per_token_lxr_stored`)",
+              "at the time of the user’s last update.",
+              "Used to calculate incremental rewards owed."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "lxr_rewards_pending",
+            "docs": ["LXR rewards that were calculated but not yet claimed by the user."],
+            "type": "u64"
+          },
+          {
+            "name": "blacklisted_sol",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ]
+}
